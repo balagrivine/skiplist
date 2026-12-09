@@ -7,11 +7,23 @@
 #include <string.h>
 #include <unistd.h>
 
+
+#ifndef ARENA_ALLOC_ENABLED
+#define ARENA_ALLOC_ENABLED 0
+#endif
+
 #define SENTINEL_NODE_FLAG 0x01
 
 /* skiplist_get_value returns this when the key is absent, to keep a miss
  * distinguishable from a bad argument or an allocation failure (-1) */
 #define SKIPLIST_ERR_NOT_FOUND -2
+
+
+typedef struct {
+    size_t capacity;
+    size_t offset;
+    uint8_t *buffer;
+} arena_t;
 
 typedef struct node {
     uint8_t flags;
@@ -26,9 +38,18 @@ typedef struct list {
     int current_level;
     int max_level;
     float probability;
+    arena_t *arena;
     struct node* head;
     struct node* tail;
 } list;
+
+int arena_init(arena_t **arena, size_t capacity);
+
+void *arena_alloc(arena_t *arena, size_t size, size_t align);
+
+void arena_destroy(arena_t **arena);
+
+void arena_free(arena_t* arena);
 
 /*
  * skiplist_new
@@ -38,7 +59,7 @@ typedef struct list {
  * @param skiplist stores the newly initialized list
  * return 0 on success, -1 on failure
  */
-int skiplist_new(float probability, int max_level, list** skiplist);
+int skiplist_new(float probability, int max_level, list** skiplist, arena_t *arena);
 
 /*
  * skiplist_create_node
@@ -52,7 +73,7 @@ int skiplist_new(float probability, int max_level, list** skiplist);
  * @param level the height of the node, must be >= 1
  * return initialized node on success, NULL of failure
  */
-node* skiplist_create_node(uint8_t* key, size_t key_size, uint8_t* value, size_t value_size,
+node* skiplist_create_node(list* skiplist, uint8_t* key, size_t key_size, uint8_t* value, size_t value_size,
                            int level);
 
 /*
