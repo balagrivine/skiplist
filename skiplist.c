@@ -35,7 +35,70 @@ static inline int generate_random_level(float probability, int max_level) {
     return level;
 }
 
-int skiplist_new(float probability, int max_level, list** skiplist) {
+#if ARENA_ALLOC_ENABLED
+int skiplist_new(float probability, int max_level, list** skiplist, arena_t* arena) {
+    if (probability <= 0.0f || probability >= 1.0f || max_level < 0 || !skiplist || !arena) {
+        return -1;
+    }
+
+    if (arena->buffer == NULL || arena->capacity == 0) {
+        arena_free(arena);
+        return -1;
+    }
+
+    list* new_list = (list*)arena_alloc(arena, sizeof(list), 8);
+    if (!new_list) {
+        arena_free(arena);
+        return -1;
+    }
+
+    // head/tail + forward pointers, one per level
+    size_t total_size = sizeof(node) + (sizeof(node*) * (size_t)max_level);
+
+    node* head = (node*)arena_alloc(arena, total_size, 8);
+    if (!head) {
+        arena_free(arena);
+        return -1;
+    }
+
+    node* tail = (node*)arena_alloc(arena, total_size, 8);
+    if (!tail) {
+        arena_free(arena);
+        return -1;
+    }
+
+    for (int i = 0; i < max_level; i++) {
+        head->forward[i] = tail;
+        tail->forward[i] = NULL;
+    }
+
+    head->flags = SENTINEL_NODE_FLAG;
+    head->key = NULL;
+    head->value = NULL;
+    head->key_size = 0;
+    head->value_size = 0;
+
+    tail->flags = SENTINEL_NODE_FLAG;
+    tail->key = NULL;
+    tail->value = NULL;
+    tail->key_size = 0;
+    tail->value_size = 0;
+
+    new_list->current_level = 1;
+    new_list->max_level = max_level;
+    new_list->probability = probability;
+    new_list->head = head;
+    new_list->tail = tail;
+    new_list->arena = arena;
+
+    *skiplist = new_list;
+
+    return 0;
+}
+#else
+int skiplist_new(float probability, int max_level, list** skiplist, arena_t* arena) {
+    (void)arena;
+
     if (probability <= 0.0f || probability >= 1.0f || max_level <= 0 || !skiplist) {
         return -1;
     }
@@ -83,30 +146,57 @@ int skiplist_new(float probability, int max_level, list** skiplist) {
     new_list->probability = probability;
     new_list->head = head;
     new_list->tail = tail;
+    new_list->arena = NULL;
 
     *skiplist = new_list;
 
     return 0;
 }
+#endif
 
-node* skiplist_create_node(uint8_t* key, size_t key_size, uint8_t* value, size_t value_size,
-                           int level) {
-    if (!key || key_size == 0 || !value || value_size == 0 || level <= 0) {
+node* skiplist_create_node(list* skiplist, uint8_t* key, size_t key_size, uint8_t* value,
+                           size_t value_size, int level) {
+    if (!skiplist || !key || key_size == 0 || !value || value_size == 0 || level <= 0) {
         return NULL;
     }
 
     size_t node_size = sizeof(node) + (sizeof(node*) * (size_t)level);
+    node* new_node;
+    uint8_t* kv_buffer;
 
-    node* new_node = (node*)malloc(node_size);
+#if ARENA_ALLOC_ENABLED
+    size_t total_size = node_size + key_size + value_size;
+
+    arena_t* arena = skiplist->arena;
+    if (arena == NULL) {
+        return NULL;
+    }
+    if (arena->capacity - arena->offset < total_size) {
+        return NULL;
+    }
+
+    new_node = (node*)arena_alloc(arena, node_size, 8);
     if (!new_node) {
         return NULL;
     }
 
-    uint8_t* kv_buffer = (uint8_t*)malloc(key_size + value_size);
+    kv_buffer = (uint8_t*)arena_alloc(arena, key_size + value_size, 8);
     if (!kv_buffer) {
         free(new_node);
         return NULL;
     }
+#else
+    new_node = (node*)malloc(node_size);
+    if (!new_node) {
+        return NULL;
+    }
+
+    kv_buffer = (uint8_t*)malloc(key_size + value_size);
+    if (!kv_buffer) {
+        free(new_node);
+        return NULL;
+    }
+#endif
 
     memcpy(kv_buffer, key, key_size);
     memcpy(kv_buffer + key_size, value, value_size);
@@ -237,7 +327,7 @@ int skiplist_insert_value(list* list, uint8_t* key, size_t key_size, uint8_t* va
         list->current_level = level;
     }
 
-    node* new_node = skiplist_create_node(key, key_size, value, value_size, level);
+    node* new_node = skiplist_create_node(list, key, key_size, value, value_size, level);
     if (!new_node) {
         return -1;
     }
